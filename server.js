@@ -88,7 +88,7 @@ function parseAtom(xml, limit) {
       link: decodeEntities(attr(e, 'link', 'href')),
       published: stripTags(tag(e, 'published') || tag(e, 'updated')),
       id: stripTags(tag(e, 'id')),
-      subreddit: plainText(tag(e, 'category') ? attr(e, 'category', 'label') : ''),
+      subreddit: plainText(attr(e, 'category', 'label')),
       excerpt: stripTags(contentHtml).slice(0, 500),
     };
     entries.push(item);

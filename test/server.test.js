@@ -45,6 +45,17 @@ test('&amp; is decoded in text and links', async (t) => {
   assert.equal(post.excerpt, 'salt & pepper');
 });
 
+test('the subreddit is read from a category tag, self-closing or not', async (t) => {
+  const [post] = await posts(t, {});
+  assert.equal(post.subreddit, 'r/test');
+  const feed = (category) => `<feed>${entry({}).replace(/<category[^>]*>/, category)}</feed>`;
+  for (const [category, want] of [['<category term="a" label="r/a&amp;b"></category>', 'r/a&b'], ['<category term="a"/>', ''], ['', '']]) {
+    t.mock.method(globalThis, 'fetch', async () => new Response(feed(category)));
+    const [other] = (await dispatch('browse_subreddit', { subreddit: 'test' })).posts;
+    assert.equal(other.subreddit, want, category);
+  }
+});
+
 test('escaped tags stay in titles', async (t) => {
   const [post] = await posts(t, { title: 'How to use &lt;div&gt; tags' });
   assert.equal(post.title, 'How to use <div> tags');
