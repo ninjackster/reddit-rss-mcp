@@ -27,27 +27,39 @@ const SERVER_INFO = { name: 'reddit-rss', version: '1.0.0' };
 
 // ---------- helpers ----------
 
-function decodeEntities(s) {
-  if (!s) return '';
-  return s
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#0?39;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&#x2F;/g, '/')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&');
+const NAMED_ENTITIES = { lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', amp: '&' };
+
+function fromCodePoint(n) {
+  // NUL, surrogates and values past U+10FFFF are not characters.
+  const valid = n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff);
+  return valid ? String.fromCodePoint(n) : '\uFFFD';
 }
 
-function stripTags(html) {
-  return decodeEntities(
-    decodeEntities(html || '')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
+// Removes one layer of escaping. A single pass, so "&amp;lt;" becomes "&lt;", not "<".
+// CDATA contents are already literal.
+function decodeEntities(s) {
+  if (!s) return '';
+  return s.replace(
+    /<!\[CDATA\[([\s\S]*?)\]\]>|&(?:#[xX]([0-9a-fA-F]+)|#([0-9]+)|(lt|gt|quot|apos|nbsp|amp));/g,
+    (match, cdata, hex, dec, name) => {
+      if (cdata !== undefined) return cdata;
+      if (hex) return fromCodePoint(parseInt(hex, 16));
+      if (dec) return fromCodePoint(parseInt(dec, 10));
+      return NAMED_ENTITIES[name];
+    }
   );
+}
+
+// For plain-text fields such as titles: an escaped "<div>" is part of the text.
+function plainText(xml) {
+  return decodeEntities(xml).replace(/\s+/g, ' ').trim();
+}
+
+// For <content>, which is escaped HTML: decode the XML, drop the tags, decode the HTML.
+function stripTags(html) {
+  return decodeEntities(decodeEntities(html || '').replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function tag(block, name) {
@@ -71,12 +83,12 @@ function parseAtom(xml, limit) {
     const e = m[0];
     const contentHtml = tag(e, 'content');
     const item = {
-      title: decodeEntities(stripTags(tag(e, 'title'))),
-      author: decodeEntities(stripTags(tag(e, 'author') ? tag(tag(e, 'author'), 'name') : '')),
-      link: attr(e, 'link', 'href'),
+      title: plainText(tag(e, 'title')),
+      author: plainText(tag(e, 'author') ? tag(tag(e, 'author'), 'name') : ''),
+      link: decodeEntities(attr(e, 'link', 'href')),
       published: stripTags(tag(e, 'published') || tag(e, 'updated')),
       id: stripTags(tag(e, 'id')),
-      subreddit: decodeEntities(stripTags(tag(e, 'category') ? attr(e, 'category', 'label') : '')),
+      subreddit: plainText(tag(e, 'category') ? attr(e, 'category', 'label') : ''),
       excerpt: stripTags(contentHtml).slice(0, 500),
     };
     entries.push(item);
@@ -288,24 +300,31 @@ async function handle(msg) {
   }
 }
 
-let buf = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', (chunk) => {
-  buf += chunk;
-  let nl;
-  while ((nl = buf.indexOf('\n')) >= 0) {
-    const line = buf.slice(0, nl).trim();
-    buf = buf.slice(nl + 1);
-    if (!line) continue;
-    let msg;
-    try {
-      msg = JSON.parse(line);
-    } catch {
-      continue;
+function main() {
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      handle(msg).catch((e) => process.stderr.write(`handler error: ${e}\n`));
     }
-    handle(msg).catch((e) => process.stderr.write(`handler error: ${e}\n`));
-  }
-});
-process.stdin.on('end', () => process.exit(0));
+  });
+  process.stdin.on('end', () => process.exit(0));
 
-process.stderr.write(`reddit-rss MCP server started (${SERVER_INFO.version})\n`);
+  process.stderr.write(`reddit-rss MCP server started (${SERVER_INFO.version})\n`);
+}
+
+// Only serve when run directly (also through the npx bin link), so tests can import this file.
+if (require.main === module) main();
+
+module.exports = { decodeEntities, dispatch };
